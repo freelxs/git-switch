@@ -6,7 +6,7 @@ set -e
 
 INSTALL_DIR="${HOME}/.local/bin"
 CONFIG_DIR="${HOME}/.config/git-switch"
-REPO_URL="https://github.com/KaleLetendre/git-switch.git"
+REPO_URL="https://github.com/freelxs/git-switch.git"
 
 # Colors for output
 RED='\033[0;31m'

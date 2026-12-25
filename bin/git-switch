@@ -3,10 +3,34 @@
 # Git Account Switcher - Config-based version
 
 VERSION="1.0.0"
-REPO_URL="https://raw.githubusercontent.com/KaleLetendre/git-switch/main"
+REPO_URL="https://raw.githubusercontent.com/freelxs/git-switch/main"
 
 CONFIG_DIR="$HOME/.config/git-switch"
 CONFIG_FILE="$CONFIG_DIR/accounts.conf"
+
+# Colors (disabled automatically when stdout is not a TTY)
+if [ -t 1 ]; then
+    BOLD=$'\033[1m'
+    GREY=$'\033[0;90m'
+    RED=$'\033[0;31m'
+    GREEN=$'\033[0;32m'
+    YELLOW=$'\033[1;33m'
+    NO_COLOR=$'\033[0m'
+else
+    BOLD='' GREY='' RED='' GREEN='' YELLOW='' NO_COLOR=''
+fi
+
+info() {
+    printf '%s\n' "${BOLD}${GREY}>${NO_COLOR} $*"
+}
+
+warn() {
+    printf '%s\n' "${YELLOW}! $*${NO_COLOR}"
+}
+
+error() {
+    printf '%s\n' "${RED}x $*${NO_COLOR}" >&2
+}
 
 # Ensure config directory and file exist
 ensure_config() {
@@ -46,7 +70,7 @@ add_account() {
     echo "The name you will see in the git-switch menu (no spaces)."
     read -e -p "Name: " name
     if [ -z "$name" ] || [[ "$name" == *" "* ]]; then
-        echo "Error: Name is required and cannot contain spaces."
+        error "Name is required and cannot contain spaces."
         exit 1
     fi
 
@@ -54,13 +78,13 @@ add_account() {
     echo "Email - used for git commits (git user.email)."
     read -e -p "Email: " email
     if [ -z "$email" ]; then
-        echo "Error: Email is required."
+        error "Email is required."
         exit 1
     fi
 
     echo ""
     echo "Path to the SSH private key for this account."
-    echo "See the README for how to generate one: https://github.com/KaleLetendre/git-switch#adding-a-new-account"
+    echo "See the README for how to generate one: https://github.com/freelxs/git-switch#adding-a-new-account"
     read -e -p "SSH key path [~/.ssh/id_ed25519]: " ssh_key
     ssh_key="${ssh_key:-~/.ssh/id_ed25519}"
 
@@ -178,7 +202,7 @@ if [ "$1" = "-u" ]; then
         echo "Updated: $INSTALL_PATH"
     else
         rm -f "$tmp"
-        echo "Error: Failed to download update."
+        error "Failed to download update."
         exit 1
     fi
     exit 0
@@ -203,7 +227,7 @@ if [ "$1" = "-e" ]; then
 
     idx=$(($2 - 1))
     if [ "$2" -lt 1 ] || [ "$2" -gt ${#accounts[@]} ]; then
-        echo "Invalid choice: $2"
+        error "Invalid choice: $2"
         echo "You have ${#accounts[@]} account(s) configured:"
         for i in "${!accounts[@]}"; do
             IFS='|' read -r name email ssh_key description hosts <<< "${accounts[$i]}"
@@ -232,7 +256,7 @@ if [ "$1" = "-e" ]; then
     read -e -i "$cur_name" -p "Name: " name
     name="${name:-$cur_name}"
     if [[ "$name" == *" "* ]]; then
-        echo "Error: Name cannot contain spaces."
+        error "Name cannot contain spaces."
         exit 1
     fi
 
@@ -303,7 +327,7 @@ fi
 
 # Reject unrecognized arguments
 if [ -n "$1" ] && ! [[ "$1" =~ ^[0-9]+$ ]]; then
-    echo "Unknown option: $1"
+    error "Unknown option: $1"
     echo "Run 'git-switch -h' for available commands."
     exit 1
 fi
@@ -313,7 +337,7 @@ ensure_config
 
 # Check if there are any accounts configured
 if ! grep -q '^[^#]' "$CONFIG_FILE" 2>/dev/null; then
-    echo "No accounts configured. Run 'git-switch -a' to add one."
+    warn "No accounts configured. Run 'git-switch -a' to add one."
     exit 1
 fi
 
@@ -346,7 +370,7 @@ fi
 
 # Validate choice
 if ! [[ "$choice" =~ ^[0-9]+$ ]] || [ "$choice" -lt 1 ] || [ "$choice" -gt ${#accounts[@]} ]; then
-    echo "Invalid choice: $choice"
+    error "Invalid choice: $choice"
     echo "You have ${#accounts[@]} account(s) configured:"
     for i in "${!accounts[@]}"; do
         IFS='|' read -r name email ssh_key description hosts <<< "${accounts[$i]}"
@@ -358,65 +382,217 @@ fi
 # Get selected account
 selected_account="${accounts[$((choice-1))]}"
 IFS='|' read -r name email ssh_key description hosts <<< "$selected_account"
+IFS=',' read -ra HOST_ARRAY <<< "$hosts"
 
-# Backup original SSH config if it exists and hasn't been backed up
-if [ -f ~/.ssh/config ] && [ ! -f ~/.ssh/config.original ]; then
-    cp ~/.ssh/config ~/.ssh/config.original
+# Preflight: before touching any config, verify every remote in the current
+# repository matches this account's hosts. If one does not, abort without
+# changing anything (do not print a success banner).
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -n "$repo_root" ]; then
+    while IFS= read -r remote; do
+        remote_url="$(git -C "$repo_root" config --get "remote.$remote.url" 2>/dev/null || true)"
+        [ -z "$remote_url" ] && continue
+        matched=""
+        for host in "${HOST_ARRAY[@]}"; do
+            case "$host" in
+                github)    hostname="github.com" ;;
+                bitbucket) hostname="bitbucket.org" ;;
+                gitlab)    hostname="gitlab.com" ;;
+                "")        continue ;;
+                *)         hostname="$host" ;;
+            esac
+            if [[ "$remote_url" =~ ^ssh://([^/@]+)@${hostname}([:/].*) ]] || [[ "$remote_url" =~ ^([^/@]+)@${hostname}:(.*) ]]; then
+                matched="$hostname"
+                break
+            fi
+        done
+        if [ -z "$matched" ]; then
+            remote_site="$(printf '%s' "$remote_url" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://([^/@]+@)?([^:/]+).*#\2#; s#^[^@]+@([^:]+):.*#\1#')"
+            error "Account '$name' is not for this repository."
+            error "  remote.$remote.url = $remote_url"
+            error "  site '$remote_site' is not in account '$name' hosts: ${HOST_ARRAY[*]}"
+            error "  Add '$remote_site' to the hosts field of this account in"
+            error "  $CONFIG_FILE and re-run, or choose an account for that site."
+            error "  No configuration was changed."
+            exit 1
+        fi
+    done < <(git -C "$repo_root" remote)
 fi
 
-# Generate SSH config
-cat > ~/.ssh/config << EOF
-# Generated by git-switch for: $name ($description)
-EOF
-
-# Add host configurations
-IFS=',' read -ra HOST_ARRAY <<< "$hosts"
-for host in "${HOST_ARRAY[@]}"; do
-    case "$host" in
-        github)
-            cat >> ~/.ssh/config << EOF
-
-Host github.com
-    HostName github.com
-    User git
-    IdentityFile $ssh_key
-    IdentitiesOnly yes
-EOF
-            ;;
-        bitbucket)
-            cat >> ~/.ssh/config << EOF
-
-Host bitbucket.org
-    HostName bitbucket.org
-    User git
-    IdentityFile $ssh_key
-    IdentitiesOnly yes
-EOF
-            ;;
-        gitlab)
-            cat >> ~/.ssh/config << EOF
-
-Host gitlab.com
-    HostName gitlab.com
-    User git
-    IdentityFile $ssh_key
-    IdentitiesOnly yes
-EOF
-            ;;
-    esac
-done
-
-# Set git config
-# Extract username from email (everything before @) if name not provided
-username="${email%%@*}"
-git config --global user.name "${username}"
+# Global git identity: applies to every repository on this machine.
+git config --global user.name "$name"
 git config --global user.email "$email"
 
+# ---------------------------------------------------------------
+# SSH protocol proxy for git.
+# git's ssh:// (scp-like) transport is handled by core.sshCommand, while the
+# existing [http]/[https] proxy entries only cover the smart-HTTP transport.
+# Derive the ssh proxy from the already-configured GitHub HTTP proxy so the
+# proxy address/credentials are never hard-coded or printed by this script.
+# ---------------------------------------------------------------
+proxy_url="$(git config --global --get 'http.https://github.com/.proxy' 2>/dev/null)"
+if [ -z "$proxy_url" ]; then
+    proxy_url="$(git config --global --get https.proxy 2>/dev/null)"
+fi
+if [ -z "$proxy_url" ]; then
+    proxy_url="$(git config --global --get http.proxy 2>/dev/null)"
+fi
+
+# Redact credentials/host before anything is echoed to the terminal.
+mask_proxy() {
+    sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://[^/@[:space:]]*@#<scheme>://<redacted>@#; s#@[^/]+#@<proxy-host>#'
+}
+
+if [ -n "$proxy_url" ]; then
+    proxy_no_scheme="${proxy_url#*://}"
+    proxy_creds=""
+    if [[ "$proxy_no_scheme" == *@* ]]; then
+        proxy_creds="${proxy_no_scheme%@*}"
+        proxy_no_scheme="${proxy_no_scheme##*@}"
+    fi
+    proxy_hostport="${proxy_no_scheme%/}"
+
+    # Build an SSH ProxyCommand that tunnels through the HTTP proxy. Only the
+    # host:port is stored in ~/.gitconfig; credentials are NOT written there.
+    ssh_proxy_cmd=""
+    if command -v nc >/dev/null 2>&1; then
+        # OpenBSD netcat (netcat-openbsd package): -X connect tunnels through
+        # an HTTP proxy. Credentials are NOT stored in ~/.gitconfig.
+        ssh_proxy_cmd="nc -X connect -x ${proxy_hostport} %h %p"
+    elif command -v ncat >/dev/null 2>&1; then
+        ssh_proxy_cmd="ncat --proxy ${proxy_hostport} --proxy-type http %h %p"
+    fi
+
+    if [ -n "$ssh_proxy_cmd" ]; then
+        # Write the ssh proxy to ~/.gitconfig, keeping the stored value free of
+        # credentials (host:port only). Existing sshCommand users are preserved
+        # unless the value was written by git-switch itself.
+        existing_ssh_cmd="$(git config --global --get core.sshCommand 2>/dev/null || true)"
+        if [ -z "$existing_ssh_cmd" ] || [[ "$existing_ssh_cmd" == *"--proxy"* ]] || [[ "$existing_ssh_cmd" == *"nc -X connect"* ]] || [[ "$existing_ssh_cmd" == *"-x ${proxy_hostport}"* ]]; then
+            git config --global core.sshCommand "ssh -o ProxyCommand='${ssh_proxy_cmd}'"
+            info "SSH proxy configured in ~/.gitconfig (credentials not stored):"
+            info "  Proxy: $(printf '%s' "$proxy_url" | mask_proxy)"
+        else
+            warn "existing core.sshCommand left unchanged."
+        fi
+    fi
+fi
+
+# SSH config: never overwrite ~/.ssh/config. Only add (or update) a
+# git-switch managed Host alias per provider, prefixed with the account name,
+# so existing hosts and other accounts are preserved. The alias is used by
+# rewriting the remote URL host, e.g. github.com -> github-<account>.
+SSH_CONFIG="$HOME/.ssh/config"
+mkdir -p "$HOME/.ssh"
+touch "$SSH_CONFIG"
+chmod 600 "$SSH_CONFIG" 2>/dev/null
+
+alias_prefix="git-switch-$name"
+for host in "${HOST_ARRAY[@]}"; do
+    # Accept provider keywords and also any explicit host/domain (e.g.
+    # github.com, gitlab.company.com, 10.9.33.64). "site" field, when present,
+    # is the value the user configured in accounts.conf.
+    case "$host" in
+        github)    hostname="github.com" ;;
+        bitbucket) hostname="bitbucket.org" ;;
+        gitlab)    hostname="gitlab.com" ;;
+        "")        continue ;;
+        *)         hostname="$host" ;;
+    esac
+
+    alias_name="${hostname%%.*}-$name"
+    # Remove a previous managed block for this alias, then append the fresh one
+    if grep -q "BEGIN git-switch $alias_name" "$SSH_CONFIG" 2>/dev/null; then
+        awk -v a="$alias_name" '
+            $0 ~ "# BEGIN git-switch " a {skip=1}
+            skip && $0 ~ "# END git-switch " a {skip=0; next}
+            !skip {print}
+        ' "$SSH_CONFIG" > "$SSH_CONFIG.tmp" && mv "$SSH_CONFIG.tmp" "$SSH_CONFIG"
+    fi
+
+    cat >> "$SSH_CONFIG" << EOF
+
+# BEGIN git-switch $alias_name
+Host $alias_name
+    HostName $hostname
+    User git
+    IdentityFile $ssh_key
+    IdentitiesOnly yes
+# END git-switch $alias_name
+EOF
+
+    # Website alias mapping in ~/.gitconfig: make git rewrite URLs for this
+    # site to the account alias, so every repository on this machine uses the
+    # selected account/SSH key for that site automatically.
+    # Remove previous entries for this alias first so repeated runs are
+    # idempotent instead of appending duplicates.
+    git config --global --unset-all "url.git@$alias_name:.insteadOf" 2>/dev/null || true
+    git config --global --add "url.git@$alias_name:.insteadOf" "git@$hostname:"
+    git config --global --add "url.git@$alias_name:.insteadOf" "ssh://git@$hostname/"
+    git config --global --add "url.git@$alias_name:.insteadOf" "https://$hostname/"
+done
+
+# Rewrite the remote URL user of the current repository (if any) so the
+# username in .git/config actually matches the selected account. Global
+# url.*.insteadOf rules only rewrite URLs at command time and never change the
+# stored remote; this handles ssh://user@host:port/... and scp-like
+# user@host:path remotes for the configured sites.
+if repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+    # Write the account identity into THIS repository's .git/config so
+    # commit/push from the current project use the selected account.
+    git -C "$repo_root" config --local user.name "$name"
+    git -C "$repo_root" config --local user.email "$email"
+    info "Set local user.name/user.email for $repo_root"
+
+    ssh_user_field="$name"
+    ssh_key_base="$(basename "${ssh_key/#\~/$HOME}")"
+    # Keep the existing username if an account maps 1:1 to a site user only;
+    # otherwise the account name is the login used for this site.
+    while IFS= read -r remote; do
+        remote_url="$(git -C "$repo_root" config --get "remote.$remote.url" 2>/dev/null || true)"
+        [ -z "$remote_url" ] && continue
+
+        new_url="$remote_url"
+        for host in "${HOST_ARRAY[@]}"; do
+            case "$host" in
+                github)    hostname="github.com" ;;
+                bitbucket) hostname="bitbucket.org" ;;
+                gitlab)    hostname="gitlab.com" ;;
+                "")        continue ;;
+                *)         hostname="$host" ;;
+            esac
+            # ssh://user@host:port/path  ->  ssh://<user>@host:port/path
+            if [[ "$new_url" =~ ^ssh://([^/@]+)@${hostname}([:/].*)$ ]]; then
+                new_url="ssh://${ssh_user_field}@${hostname}${BASH_REMATCH[2]}"
+            # user@host:path  ->  <user>@host:path
+            elif [[ "$new_url" =~ ^([^/@]+)@${hostname}:(.*)$ ]]; then
+                new_url="${ssh_user_field}@${hostname}:${BASH_REMATCH[2]}"
+            fi
+        done
+        if [ "$new_url" != "$remote_url" ]; then
+            git -C "$repo_root" config "remote.$remote.url" "$new_url"
+            info "Updated remote.$remote.url user -> $ssh_user_field"
+        fi
+    done < <(git -C "$repo_root" remote)
+fi
+
 echo ""
-echo "✓ Switched to $name ($description)"
-echo "✓ Using SSH key: $ssh_key"
+info "✓ Switched to $name ($description)"
+info "✓ Using SSH key: $ssh_key"
+info "✓ SSH aliases: $(for h in "${HOST_ARRAY[@]}"; do case "$h" in github) echo -n "github.com-$name ";; bitbucket) echo -n "bitbucket.org-$name ";; gitlab) echo -n "gitlab.com-$name ";; "") ;; *) echo -n "$h-$name ";; esac; done)"
 echo ""
-echo "Current configuration:"
+echo "Current configuration (global):"
 echo "  Name: $(git config --global user.name)"
 echo "  Email: $(git config --global user.email)"
 echo "  SSH key: $ssh_key"
+if [ -n "${repo_root:-}" ]; then
+    echo ""
+    echo "Current repository ($repo_root):"
+    echo "  Name: $(git -C "$repo_root" config --local user.name)"
+    echo "  Email: $(git -C "$repo_root" config --local user.email)"
+fi
+echo ""
+info "Note: SSH config was NOT overwritten; existing hosts are kept."
+info "Website aliases were mapped in ~/.gitconfig (url.git@<alias>.insteadOf),"
+info "so repositories for the configured sites use the account alias automatically."
+info "To use the account explicitly: git@<site-alias>:OWNER/REPO.git"

@@ -41,7 +41,7 @@ Enhancement suggestions are tracked as GitHub issues. When creating an enhanceme
 
 1. **Fork & Clone**
    ```bash
-   git clone https://github.com/KaleLetendre/git-switch.git
+   git clone https://github.com/freelxs/git-switch.git
    cd git-switch
    ```
 

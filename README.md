@@ -13,7 +13,7 @@ If you work across multiple Git accounts (personal, work, client projects, etc.)
 
 ```bash
 # Clone the repository
-git clone https://github.com/KaleLetendre/git-switch.git
+git clone https://github.com/freelxs/git-switch.git
 cd git-switch
 
 # Run installer
@@ -31,7 +31,7 @@ git-switch
 ### Method 1: Quick Install (Recommended)
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/KaleLetendre/git-switch/main/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/freelxs/git-switch/master/install.sh | bash
 ```
 
 ### Method 2: Manual Installation
@@ -98,20 +98,28 @@ Fields:
 - **email**: Git commit email
 - **ssh_key**: Path to SSH private key
 - **description**: Shown next to the name in the menu
-- **hosts**: Comma-separated: `github`, `bitbucket`, `gitlab`
+- **hosts**: Comma-separated provider keywords (`github`, `bitbucket`, `gitlab`) or explicit sites/domains (e.g. `github.com`, `gitlab.company.com`, `10.9.33.64`). Provider keywords expand to their standard hostname.
 
 ## How It Works
 
 1. **Reads configuration** from `~/.config/git-switch/accounts.conf`
-2. **Generates SSH config** with proper `IdentityFile` mappings
-3. **Updates git config** with selected account's name and email
-4. **No shell restart needed** - works immediately
+2. **Updates the global git identity** (`user.name` from the selected account's name, `user.email`) in `~/.gitconfig`
+3. **Appends an SSH Host alias** to `~/.ssh/config` (managed block per site, e.g. `Host github.com-<name>`); existing hosts are never overwritten
+4. **Updates the current repository's `.git/config`** (`user.name`, `user.email`, and the remote URL username), so `commit`/`push` in this project use the selected account
+5. **Maps the site to the alias in `~/.gitconfig`** via `url.git@<alias>.insteadOf`, so repositories for the configured sites use the account automatically
+6. **Derives an SSH proxy from the existing HTTP proxy** and stores it as `core.sshCommand` in `~/.gitconfig` (host:port only, credentials are never written or printed)
+7. **No shell restart needed** - works immediately
+
+To use the selected account explicitly, point the remote at the alias, e.g. `git@github.com-<name>:OWNER/REPO.git`.
 
 ### Technical Notes
 
+- Global identity applies to all repositories
+- SSH config is never truncated; managed blocks are bounded by `# BEGIN git-switch <alias>` / `# END git-switch <alias>`
+- `url.git@<alias>.insteadOf` entries are rewritten on each run (not appended) so repeated switches stay idempotent
+- `core.sshCommand` is only set when empty or previously written by git-switch; an unrelated existing value is left untouched
+- Proxy URLs are always masked (`<scheme>://<redacted>@<proxy-host>`) before being shown in output
 - Handles config files without trailing newlines (common edge case)
-- Extracts username from email if not explicitly provided
-- Backs up original SSH config on first run
 
 ## Requirements
 
@@ -136,12 +144,12 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Support
 
-- **Issues**: [GitHub Issues](https://github.com/KaleLetendre/git-switch/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/KaleLetendre/git-switch/discussions)
+- **Issues**: [GitHub Issues](https://github.com/freelxs/git-switch/issues)
+- **Discussions**: [GitHub Discussions](https://github.com/freelxs/git-switch/discussions)
 
 ## Author
 
-Kale Letendre - [@KaleLetendre](https://github.com/KaleLetendre)
+freelxs - [@freelxs](https://github.com/freelxs)
 
 ---
 
